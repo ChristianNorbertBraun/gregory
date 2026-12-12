@@ -6,6 +6,7 @@
   python3 -m gregory sync-skills            fetch, check and publish the skills (run by a timer)
   python3 -m gregory update [--check] [--yes] [--to vX.Y.Z] [--force]
                                             install the newest release published by you on GitHub
+  python3 -m gregory access                 print the access report: which client may use which tool
   python3 -m gregory config-check [--strict]  can this code read the installed config? (--strict: is all set up?)
   python3 -m gregory version
 """
@@ -16,7 +17,7 @@ import signal
 import sys
 import threading
 
-from . import backends, config, skills, updater
+from . import access, backends, config, skills, updater
 from .version import __version__
 
 
@@ -27,6 +28,36 @@ def _asker(paths: config.Paths, log=print):
     return Asker(cfg, backends.load(config.load_backend_tables(paths.config), paths.conf),
                  Usage(paths.state / "usage.json", cfg.daily_limit), paths.state / "work",
                  skills=config.load_skills(paths.config), handoff=config.load_handoff(paths.config), log=log)
+
+
+def _report(paths: config.Paths, bridge) -> dict:
+    import datetime as dt
+
+    asker = bridge.asker
+    return access.report("gregory", __version__, bridge, paths.token_files(),
+                         access.credentials(paths, sorted(asker.backends) if asker else (), skills=bridge.skills is not None),
+                         dt.datetime.now(dt.timezone.utc), extra=access.client_extra(asker) if asker else None)
+
+
+def _publish_access(paths: config.Paths, bridge) -> None:
+    """Write the access report when [access] asks for it. A failure is said, it never stops the service."""
+    try:
+        cfg = config.load_access(paths.config)
+        if cfg is not None:
+            access.write(_report(paths, bridge), cfg.dir, cfg.name)
+    except Exception as e:  # only the kind of error is said: its text could hold a path
+        print(f"access report not written: {type(e).__name__}", file=sys.stderr)
+
+
+def cmd_access(_: argparse.Namespace) -> int:
+    import json
+
+    from .bridge import Bridge
+
+    paths = config.Paths.default()
+    bridge = Bridge(_asker(paths, log=lambda *_: None), log=lambda *_: None, skills=config.load_skills(paths.config))
+    print(json.dumps(_report(paths, bridge), ensure_ascii=False, indent=1, sort_keys=True))
+    return 0
 
 
 def cmd_serve(_: argparse.Namespace) -> int:
@@ -43,6 +74,7 @@ def cmd_serve(_: argparse.Namespace) -> int:
                     skills_status=lambda: skills.status(paths.state))
     server = serve(bridge, tokens, port)
     updater.mark_running(paths.state)
+    _publish_access(paths, bridge)
     print(f"gregory {__version__} on 127.0.0.1:{port} for {', '.join(sorted(tokens))}")
     stop = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
@@ -62,6 +94,7 @@ def cmd_config_check(a: argparse.Namespace) -> int:
     if ask.backend and ask.backend not in loaded:
         raise config.ConfigError(f"[ask] backend = {ask.backend} is not a table under [backends]")
     skills_cfg, handoff = config.load_skills(paths.config), config.load_handoff(paths.config)
+    access_cfg = config.load_access(paths.config)
     if a.strict:
         if not ask.backend:
             raise config.ConfigError("[ask] backend is not set")
@@ -71,7 +104,7 @@ def cmd_config_check(a: argparse.Namespace) -> int:
             raise config.ConfigError("the key for the skills repository is missing (setup/new-skills-key.sh)")
     print(f"config ok (clients: {', '.join(sorted(tokens))}; updates {'on' if update else 'off'}; "
           f"backends: {', '.join(sorted(loaded)) or 'none'}; skills {'on' if skills_cfg else 'off'}; "
-          f"handoff {'on' if handoff else 'off'})")
+          f"handoff {'on' if handoff else 'off'}; access report {'on' if access_cfg else 'off'})")
     return 0
 
 
@@ -139,6 +172,7 @@ def main() -> int:
     ask.add_argument("--file", action="append", default=[])
     ask.add_argument("--as", dest="client", default=config.CLIENT, help="the client to act as (default: merlin)")
     ask.set_defaults(fn=cmd_ask)
+    sub.add_parser("access").set_defaults(fn=cmd_access)
     sub.add_parser("sync-skills").set_defaults(fn=cmd_sync_skills)
     sub.add_parser("version").set_defaults(fn=lambda _: print(__version__) or 0)
     up = sub.add_parser("update")

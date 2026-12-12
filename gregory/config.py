@@ -33,6 +33,10 @@ config.toml:
     dir = "/srv/handoff"         # a client's files are in <dir>/<client name>/
     max_files = 20               # optional
     max_mb = 25                  # optional: all files of one request together
+
+    [access]                     # optional: write the access report at every start (see access.py)
+    dir = "/srv/agent-access"    # an existing directory this user may write to
+    name = "gregory"             # optional: the file is <name>.json; a second instance needs another name
 """
 from __future__ import annotations
 
@@ -82,6 +86,12 @@ class HandoffConfig:
 
 
 @dataclass(frozen=True)
+class AccessConfig:
+    dir: Path
+    name: str = "gregory"
+
+
+@dataclass(frozen=True)
 class Paths:
     conf: Path
     state: Path
@@ -107,6 +117,14 @@ class Paths:
     @property
     def skills_key(self) -> Path:
         return self.conf / "skills-key"
+
+    def token_files(self) -> dict[str, Path]:
+        """{client name: its token file}, for the access report."""
+        found = {p.name[len("token-"):]: p for p in sorted(self.conf.glob("token-*")) if p.is_file()}
+        for name in found:
+            if not NAME_RE.fullmatch(name):
+                raise ConfigError(f"token-{name}: a client name is lowercase letters, digits and dashes")
+        return found
 
     def tokens(self) -> dict[str, str]:
         """Every chat client with a token file: {client name: token}."""
@@ -207,6 +225,17 @@ def load_handoff(path: Path) -> HandoffConfig | None:
         return None
     return HandoffConfig(_dir(section, "handoff"), _int(section, "handoff", "max_files", 20, 1, 500),
                          _int(section, "handoff", "max_mb", 25, 1, 500))
+
+
+def load_access(path: Path) -> AccessConfig | None:
+    """The [access] section, or None when no access report is wanted."""
+    section = _table(_load(path), "access")
+    if section is None:
+        return None
+    name = section.get("name", "gregory")
+    if not (isinstance(name, str) and re.fullmatch(r"[a-z][a-z0-9-]{1,23}", name)):
+        raise ConfigError("[access] name must be 2 to 24 lowercase letters, digits and hyphens")
+    return AccessConfig(_dir(section, "access"), name)
 
 
 def load_token(path: Path) -> str:

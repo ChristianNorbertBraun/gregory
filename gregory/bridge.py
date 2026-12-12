@@ -52,6 +52,15 @@ TOOLS = [
      "inputSchema": {"type": "object", "additionalProperties": False, "properties": {}}},
 ]
 
+# The access class of every tool (see access.py). A new tool needs an entry; a test compares the names.
+ACCESS = {
+    "gregory_ask": "foreign-read",              # the answer can contain what the model read on the web
+    "gregory_list_skills": "own-read",
+    "gregory_update_skills": "internal-write",  # replaces the published skills
+    "gregory_update_check": "own-read",
+    "gregory_update_apply": "internal-write",
+}
+
 
 class RpcError(Exception):
     def __init__(self, code: int, message: str):
@@ -70,6 +79,10 @@ class Bridge:
         self.asker, self.log, self.update = asker, log, update
         self._plan, self._spawn, self._last_result = plan, spawn, last_result
         self.skills, self._sync_skills, self._skills_status = skills, sync_skills, skills_status
+
+    def access(self, who: str) -> list[dict]:
+        """For the access report: every tool this client may use (all of them), with its group and access class."""
+        return [{"name": t["name"], "group": t["name"].split("_", 1)[0], "class": ACCESS[t["name"]]} for t in TOOLS]
 
     def handle(self, msg, who: str = "merlin") -> dict | None:
         if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0":

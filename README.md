@@ -68,6 +68,37 @@ puts files there (mount it into the agent's sandbox, e.g. as `/handoff`) and nam
 Gregory takes only plain files and folders from the caller's own folder, never follows a link, and
 copies them into the directory of this one request. The folder is emptied after 12 hours.
 
+## Who may do what: the access report
+
+With an `[access]` section Gregory writes a report at every start: which chat client may use which tool, and which
+credentials stand behind the tools. An overview page of another service reads it, so you can see the rights of all your
+services in one place. `python3 -m gregory access` prints the same report.
+
+```toml
+[access]
+dir = "/srv/agent-access"   # an existing directory this user may write to; the file is gregory.json
+```
+
+Create the directory once as root, writable for every service user but with the sticky bit, so that no user can replace
+another user's file: `sudo install -d -m 1777 /srv/agent-access`. The reader must only accept a file that belongs to the
+user it expects.
+
+The report is built from the running service, so it shows what is enforced. It contains tool names, client names and,
+for each credential (the token of each backend, the key for the skills repository), its name, its kind, whether it is
+there and the day it last changed. Every client may use every tool; what differs is said as numbers in the client's
+`extra`: how many skills it may name (`skills`) and its requests per day (`asks_per_day`). The report never contains a
+secret, a path (not the skills folder, not the hand-over folder), a skill name or a prompt. A report that cannot be
+written is said in the log and does not stop the service.
+
+Every tool has one of four classes:
+
+| Class | Meaning | Tools |
+|---|---|---|
+| `own-read` | Returns only what you and the people working with you wrote | `gregory_list_skills`, `gregory_update_check` |
+| `foreign-read` | Returns text that strangers can influence | `gregory_ask` (the model can read the web, so its answer can carry what it found there) |
+| `internal-write` | Changes something only your circle sees | `gregory_update_skills`, `gregory_update_apply` |
+| `outward-write` | Others can see the result, or it cannot be taken back | none |
+
 ## Backends
 
 `config.toml` says which backend answers; a skill area can name another one. The caller never does.

@@ -20,3 +20,7 @@ model = "opus"
 # Files a client hands over for one request: <dir>/<client name>/...
 #[handoff]
 #dir = "/srv/handoff"
+
+# Write the access report at every start: who may use which tool (see gregory/access.py).
+#[access]
+#dir = "/srv/agent-access"       # an existing directory this user may write to; the file is gregory.json
