@@ -41,7 +41,7 @@ class Base(unittest.TestCase):
 
     def set_up_everything(self):
         for client in ("merlin", "anton"):
-            self.put(self.paths.conf / f"token-{client}", "CLIENT-TOKEN-SECRET" * 3)
+            self.put(self.paths.conf / f"token-{client}", "CLIENT-TOKEN-SECRET" * 3 + f"-{client}")  # each its own
         self.put(self.paths.conf / "claude/token", "BACKEND-TOKEN-SECRET")
         self.put(self.paths.skills_key, "SKILLS-KEY-SECRET")
         current = self.skills.dir / "current"
@@ -170,9 +170,11 @@ class ReportTests(Base):
         old, new = self.put(self.root / "a", "x"), self.put(self.root / "b", "x")
         os.utime(old, (0, dt.datetime(2026, 1, 2, tzinfo=dt.timezone.utc).timestamp()))
         os.utime(new, (0, dt.datetime(2026, 3, 4, tzinfo=dt.timezone.utc).timestamp()))
-        self.assertEqual(access._changed((old, new)), "2026-03-04")
-        self.assertIsNone(access._changed((old, self.root / "missing")))
-        self.assertIsNone(access._changed(()))
+        from agent_tool_base import access as shared  # the rule lives in the shared report
+
+        self.assertEqual(shared._changed((old, new)), "2026-03-04")
+        self.assertIsNone(shared._changed((old, self.root / "missing")))
+        self.assertIsNone(shared._changed(()))
 
 
 class TokenFileTests(Base):
