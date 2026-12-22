@@ -128,16 +128,29 @@ Try it without an agent: `echo "What is 2+2?" | python3 -m gregory ask`.
 
 Like its siblings, with [agent-tool-selfupdate](https://github.com/ChristianNorbertBraun/agent-tool-selfupdate): a release on GitHub
 (tag `vX.Y.Z`) published by the login in `[update]` is downloaded together with the newest release of the library
-that `selfupdate.toml` allows (`~=1.0`), the tests of both run in a sandbox without access to the home, the new
+that `selfupdate.toml` allows (`~=1.1`), the tests of both run in a sandbox without access to the home, the new
 updater must still find the releases, the config is checked with the new code, `~/current` is switched in one step,
 the service restarts, and it rolls back if the new version does not come up. A new library release alone is an
 update too. An installation from before 0.2.0 gets the library once by hand (see "First installation" there).
 
-Tests: `python3 -m unittest discover -s tests`. The update adapter's tests need the library next to the package
-(in `.gitignore`) and are skipped without it:
+Since 0.4.0 the MCP protocol, the HTTP endpoint, the token files and the access report come from
+[agent-tool-base](https://github.com/ChristianNorbertBraun/agent-tool-base), which the agent services share.
+`selfupdate.toml` names its exact version; a new version of it reaches an installation with a new release of Gregory.
+The installed updater must be agent-tool-selfupdate 1.1.0 or newer before 0.4.0 is installed; if it is not, the update
+is refused and `python3 -m gregory update --to v0.3.0` as the service user brings the new updater first.
+
+What a chat client can notice since 0.4.0: two clients may no longer share one token (the service does not start); a
+request without `Content-Length`, with `Transfer-Encoding` or with a second `Host` header is refused, as is a batch of
+more than 10 messages; a refused request ends its connection; `PUT`, `PATCH`, `HEAD` and `OPTIONS` get 405 like
+`GET`; a client that sends nothing for 30 seconds is dropped; a tool call whose `arguments` are not an object is
+"invalid params" (an empty list or `null` still means no arguments).
+
+Tests: `python3 -m unittest discover -s tests`. Two shared packages must sit next to `gregory/` (both in
+`.gitignore`, an installation puts them there): agent-tool-base, which the code imports, and agent-tool-selfupdate,
+which the update adapter's tests need. This fetches the versions `selfupdate.toml` names:
 
 ```
-d=$(mktemp -d) && curl -fsSL https://github.com/ChristianNorbertBraun/agent-tool-selfupdate/archive/refs/tags/v1.0.0.tar.gz | tar xz -C "$d" --strip-components=1
+d=$(mktemp -d) && curl -fsSL https://github.com/ChristianNorbertBraun/agent-tool-selfupdate/archive/refs/tags/v1.1.0.tar.gz | tar xz -C "$d" --strip-components=1
 PYTHONPATH="$d" python3 -m agent_tool_selfupdate fetch --publisher ChristianNorbertBraun --into .
 ```
 

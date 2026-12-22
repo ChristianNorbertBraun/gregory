@@ -8,6 +8,7 @@ from pathlib import Path
 from gregory import backends, config, proc, sandbox
 from gregory.ask import ANSWER_LIMIT, Asker, Refused, Usage
 from gregory.backends import Ask, BackendError, ClaudeCode
+from agent_tool_base.testing import FakeConnection
 from gregory.bridge import Bridge, make_handler
 from gregory.config import AskConfig, ConfigError, HandoffConfig, SkillsConfig
 
@@ -336,19 +337,6 @@ class BridgeTests(Base):
         out = bridge.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "gregory_delete"}})
         self.assertEqual(out["error"]["code"], -32602)
         self.assertEqual(bridge.handle({"jsonrpc": "2.0", "id": 1, "method": "nope"})["error"]["code"], -32601)
-
-
-class FakeConnection:
-    """Stands in for the client socket, so the request handler runs without any network."""
-
-    def __init__(self, raw: bytes):
-        self._in, self.sent = io.BytesIO(raw), io.BytesIO()
-
-    def makefile(self, mode, *args, **kwargs):
-        return self._in if "r" in mode else self.sent
-
-    def sendall(self, data):
-        self.sent.write(data)
 
 
 class HttpTest(Base):

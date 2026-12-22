@@ -1,24 +1,21 @@
 """MCP endpoint (JSON-RPC over HTTP, loopback only) through which chat agents ask the expert.
 
-One bearer token per client, no session state, no server-initiated stream. A client can ask,
+The protocol and the HTTP endpoint are agent-tool-base (installed next to this package, see README); this
+module holds Gregory's tools. One bearer token per client, no session state, no server-initiated stream. A client can ask,
 see which skills it may name, trigger a refresh of the skills and install a release the owner
 published. Nothing here returns credentials or paths.
 """
 from __future__ import annotations
 
-import hmac
-import json
-import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from agent_tool_base import mcp, server
+from agent_tool_base.mcp import text as _text
 
 from . import skills as skill_store, updater
 from .ask import Asker, Refused
 from .config import SkillsConfig, UpdateConfig
 from .version import __version__
 
-PROTOCOL = "2025-03-26"
-SUPPORTED = ("2025-06-18", "2025-03-26", "2024-11-05")
-MAX_BODY = 1_000_000
+MAX_BODY = 1_000_000  # a prompt may be long
 
 TOOLS = [
     {"name": "gregory_ask",
@@ -62,16 +59,6 @@ ACCESS = {
 }
 
 
-class RpcError(Exception):
-    def __init__(self, code: int, message: str):
-        super().__init__(message)
-        self.code, self.message = code, message
-
-
-def _text(text: str, error: bool = False) -> dict:
-    return {"content": [{"type": "text", "text": text}], "isError": error}
-
-
 class Bridge:
     def __init__(self, asker: Asker | None, log=print, update: UpdateConfig | None = None,
                  plan=updater.plan, spawn=updater.spawn, last_result=lambda: "", skills: SkillsConfig | None = None,
@@ -79,41 +66,22 @@ class Bridge:
         self.asker, self.log, self.update = asker, log, update
         self._plan, self._spawn, self._last_result = plan, spawn, last_result
         self.skills, self._sync_skills, self._skills_status = skills, sync_skills, skills_status
+        self.endpoint = mcp.Endpoint("gregory", __version__, lambda who: TOOLS, self._call)
 
     def access(self, who: str) -> list[dict]:
         """For the access report: every tool this client may use (all of them), with its group and access class."""
         return [{"name": t["name"], "group": t["name"].split("_", 1)[0], "class": ACCESS[t["name"]]} for t in TOOLS]
 
     def handle(self, msg, who: str = "merlin") -> dict | None:
-        if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0":
-            return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "invalid request"}}
-        if "id" not in msg:  # notification (e.g. notifications/initialized): no response
-            return None
-        try:
-            result = self._dispatch(msg.get("method"), msg.get("params") or {}, who)
-        except RpcError as e:
-            return {"jsonrpc": "2.0", "id": msg["id"], "error": {"code": e.code, "message": e.message}}
-        return {"jsonrpc": "2.0", "id": msg["id"], "result": result}
-
-    def _dispatch(self, method, params: dict, who: str) -> dict:
-        if method == "initialize":
-            wanted = params.get("protocolVersion")
-            return {"protocolVersion": wanted if wanted in SUPPORTED else PROTOCOL,
-                    "capabilities": {"tools": {}}, "serverInfo": {"name": "gregory", "version": __version__}}
-        if method == "ping":
-            return {}
-        if method == "tools/list":
-            return {"tools": TOOLS}
-        if method == "tools/call":
-            return self._call(params.get("name"), params.get("arguments") or {}, who)
-        raise RpcError(-32601, "method not found")
+        """One JSON-RPC message from the client `who`; the protocol is agent_tool_base.mcp."""
+        return self.endpoint.handle(msg, who)
 
     def _call(self, name, args: dict, who: str) -> dict:
         handlers = {"gregory_ask": self._ask, "gregory_list_skills": self._list_skills,
                     "gregory_update_skills": self._update_skills,
                     "gregory_update_check": self._update_check, "gregory_update_apply": self._update_apply}
-        if name not in handlers or not isinstance(args, dict):
-            raise RpcError(-32602, "unknown tool")
+        if name not in handlers:
+            raise mcp.unknown_tool()
         try:
             text = handlers[name](args, who)
         except (Refused, skill_store.SkillsError, ValueError) as e:
@@ -173,71 +141,10 @@ class Bridge:
 
 
 def make_handler(bridge: Bridge, tokens: dict[str, str]):
-    expected = {name: f"Bearer {token}" for name, token in tokens.items()}
-
-    class Handler(BaseHTTPRequestHandler):
-        protocol_version = "HTTP/1.1"
-
-        def log_message(self, *args):  # request lines are noise and must never include headers
-            pass
-
-        def _reply(self, code: int, body: bytes = b"") -> None:
-            self.send_response(code)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            if code == 405:
-                self.send_header("Allow", "POST")
-            self.end_headers()
-            self.wfile.write(body)
-
-        def _client(self) -> str | None:
-            """The client name for a valid token, or None after the error was sent."""
-            host = (self.headers.get("Host") or "").rsplit(":", 1)[0].strip("[]")
-            if host not in ("127.0.0.1", "localhost") or self.headers.get("Origin"):
-                self._reply(403, b'{"error":"forbidden"}')  # blocks DNS rebinding and browser pages
-                return None
-            auth = self.headers.get("Authorization", "")
-            who = None
-            for name, value in expected.items():  # no early exit: constant work per request
-                if hmac.compare_digest(auth.encode(), value.encode()):
-                    who = name
-            if who is None:
-                self._reply(401, b'{"error":"unauthorized"}')
-            return who
-
-        def do_POST(self):
-            if self.path != "/mcp":
-                return self._reply(404, b'{"error":"not found"}')
-            who = self._client()
-            if who is None:
-                return
-            try:
-                length = int(self.headers.get("Content-Length") or 0)
-            except ValueError:
-                return self._reply(400, b'{"error":"bad length"}')
-            if length > MAX_BODY:
-                return self._reply(413, b'{"error":"too large"}')
-            try:
-                msg = json.loads(self.rfile.read(length) or b"null")
-            except ValueError:
-                err = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse error"}}
-                return self._reply(400, json.dumps(err).encode())
-            out = ([r for r in (bridge.handle(m, who) for m in msg) if r] if isinstance(msg, list)
-                   else bridge.handle(msg, who))
-            if not out:
-                return self._reply(202)  # only notifications
-            self._reply(200, json.dumps(out).encode())
-
-        def do_GET(self):  # no server-initiated stream
-            self._reply(405, b'{"error":"method not allowed"}')
-
-        do_DELETE = do_GET
-
-    return Handler
+    """The HTTP handler of agent_tool_base.server for this bridge."""
+    return server.make_handler(lambda msg, who: bridge.handle(msg, who), tokens, bridge.log, max_body=MAX_BODY)
 
 
-def serve(bridge: Bridge, tokens: dict[str, str], port: int) -> ThreadingHTTPServer:
+def serve(bridge: Bridge, tokens: dict[str, str], port: int):
     """Start the endpoint on 127.0.0.1 in a daemon thread. Call .shutdown() to stop it."""
-    server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(bridge, tokens))
-    threading.Thread(target=server.serve_forever, name="bridge", daemon=True).start()
-    return server
+    return server.serve(lambda msg, who: bridge.handle(msg, who), tokens, port, bridge.log, max_body=MAX_BODY)
