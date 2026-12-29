@@ -15,8 +15,10 @@ __all__ = ["CLASSES", "SCHEMA", "Credential", "client_extra", "credentials", "re
 
 
 def credentials(paths, backends=(), skills: bool = False) -> list[Credential]:
-    """What this service holds: the token of every backend, and the key for the skills repository when it is used."""
-    out = [Credential(name, "oauth", (paths.conf / name / "token",)) for name in backends]
+    """What this service holds: the token of every backend, and the key for the skills repository when it is used.
+    `backends` is the names, or {name: backend}: then each backend says what kind of token it has."""
+    kinds = {name: getattr(backends[name], "credential", "oauth") for name in backends} if isinstance(backends, dict) else {}
+    out = [Credential(name, kinds.get(name, "oauth"), (paths.conf / name / "token",)) for name in sorted(backends)]
     if skills:
         out.append(Credential("skills", "deploy-key", (paths.skills_key,)))
     return out

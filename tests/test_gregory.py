@@ -291,10 +291,10 @@ class BridgeTests(Base):
     def bridge(self, **kw):
         return Bridge(self.asker(), log=self.logged.append, skills=self.skills, **kw)
 
-    def test_lists_five_tools_and_initializes(self):
+    def test_lists_six_tools_and_initializes(self):
         bridge = self.bridge()
         tools = bridge.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})["result"]["tools"]
-        self.assertEqual([t["name"] for t in tools], ["gregory_ask", "gregory_list_skills", "gregory_update_skills",
+        self.assertEqual([t["name"] for t in tools], ["gregory_ask", "gregory_check", "gregory_list_skills", "gregory_update_skills",
                                                       "gregory_update_check", "gregory_update_apply"])
         init = bridge.handle({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}})
         self.assertEqual(init["result"]["serverInfo"]["name"], "gregory")
