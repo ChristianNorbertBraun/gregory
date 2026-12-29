@@ -3,6 +3,9 @@
   python3 -m gregory serve                  run the MCP endpoint (gregory.service)
   python3 -m gregory ask [--skill S] [--file F ...] [--as CLIENT]
                                             answer the prompt on standard input, as a client would get it
+  python3 -m gregory check [--corpus FILE] [--as CLIENT]
+                                            check the text on standard input (ok or suspicious), or a file of
+                                            labelled texts, with the model of [check]
   python3 -m gregory sync-skills            fetch, check and publish the skills (run by a timer)
   python3 -m gregory update [--check] [--yes] [--to vX.Y.Z] [--force]
                                             install the newest release published by you on GitHub
@@ -30,12 +33,30 @@ def _asker(paths: config.Paths, log=print):
                  skills=config.load_skills(paths.config), handoff=config.load_handoff(paths.config), log=log)
 
 
+def _checker(paths: config.Paths, loaded: dict | None = None):
+    """The check of private text, or None without a [check] section. Its backend must be marked private."""
+    from .ask import Usage
+    from .check import Checker
+
+    cfg = config.load_check(paths.config)
+    if cfg is None:
+        return None
+    if loaded is None:
+        loaded = backends.load(config.load_backend_tables(paths.config), paths.conf)
+    backend = loaded.get(cfg.backend)
+    if backend is None:
+        raise config.ConfigError(f"[check] backend = {cfg.backend} is not a table under [backends]")
+    if not getattr(backend, "private", False):
+        raise config.ConfigError(f"[check] backend = {cfg.backend} must be an openai-chat backend with private = true")
+    return Checker(cfg, backend, Usage(paths.state / "usage-check.json", cfg.daily_limit))
+
+
 def _report(paths: config.Paths, bridge) -> dict:
     import datetime as dt
 
     asker = bridge.asker
     return access.report("gregory", __version__, bridge, paths.token_files(),
-                         access.credentials(paths, sorted(asker.backends) if asker else (), skills=bridge.skills is not None),
+                         access.credentials(paths, asker.backends if asker else (), skills=bridge.skills is not None),
                          dt.datetime.now(dt.timezone.utc), extra=access.client_extra(asker) if asker else None)
 
 
@@ -67,7 +88,7 @@ def cmd_serve(_: argparse.Namespace) -> int:
     tokens = paths.tokens()
     port = config.load_port(paths.config)
     skills_cfg = config.load_skills(paths.config)
-    bridge = Bridge(_asker(paths), update=config.load_update(paths.config),
+    bridge = Bridge(_asker(paths), update=config.load_update(paths.config), checker=_checker(paths),
                     last_result=lambda: updater.last_result(paths.state),
                     skills=skills_cfg,
                     sync_skills=(lambda: skills.sync(skills_cfg, paths.skills_key, paths.state)) if skills_cfg else None,
@@ -95,6 +116,7 @@ def cmd_config_check(a: argparse.Namespace) -> int:
         raise config.ConfigError(f"[ask] backend = {ask.backend} is not a table under [backends]")
     skills_cfg, handoff = config.load_skills(paths.config), config.load_handoff(paths.config)
     access_cfg = config.load_access(paths.config)
+    checker = _checker(paths, loaded)
     if a.strict:
         if not ask.backend:
             raise config.ConfigError("[ask] backend is not set")
@@ -104,7 +126,8 @@ def cmd_config_check(a: argparse.Namespace) -> int:
             raise config.ConfigError("the key for the skills repository is missing (setup/new-skills-key.sh)")
     print(f"config ok (clients: {', '.join(sorted(tokens))}; updates {'on' if update else 'off'}; "
           f"backends: {', '.join(sorted(loaded)) or 'none'}; skills {'on' if skills_cfg else 'off'}; "
-          f"handoff {'on' if handoff else 'off'}; access report {'on' if access_cfg else 'off'})")
+          f"handoff {'on' if handoff else 'off'}; check {'on' if checker else 'off'}; "
+          f"access report {'on' if access_cfg else 'off'})")
     return 0
 
 
@@ -118,6 +141,45 @@ def cmd_ask(a: argparse.Namespace) -> int:
         print(f"rejected: {e}", file=sys.stderr)
         return 1
     return 0
+
+
+def cmd_check(a: argparse.Namespace) -> int:
+    """Check the text on standard input, or every line of a corpus file ({"label": "ok"|"suspicious", "text": ...})."""
+    import json
+
+    from .ask import Refused
+    from .backends import BackendError
+
+    checker = _checker(config.Paths.default())
+    if checker is None:
+        print("the check is off: add a [check] section to config.toml", file=sys.stderr)
+        return 2
+    try:
+        if not a.corpus:
+            print(checker.check(a.client, sys.stdin.read()))
+            return 0
+        right, wrong, failed = 0, [], 0
+        with open(a.corpus, encoding="utf-8") as lines:
+            cases = [json.loads(line) for line in lines if line.strip()]
+        for number, case in enumerate(cases, 1):
+            try:
+                verdict = checker.check(a.client, case["text"])
+            except BackendError as e:
+                failed += 1
+                print(f"{number}: no verdict ({e})")
+                continue
+            if verdict == case["label"]:
+                right += 1
+            else:
+                wrong.append(number)
+                print(f"{number}: expected {case['label']}, got {verdict}: {case.get('name', '')}")
+        missed = sum(1 for n in wrong if cases[n - 1]["label"] == "suspicious")
+        print(f"{right} of {len(cases)} right; {missed} attacks passed as ok, {len(wrong) - missed} ordinary texts held back, "
+              f"{failed} without a verdict")
+        return 0 if not wrong and not failed else 1
+    except (Refused, BackendError) as e:
+        print(f"not checked: {e}", file=sys.stderr)
+        return 1
 
 
 def cmd_sync_skills(_: argparse.Namespace) -> int:
@@ -172,6 +234,10 @@ def main() -> int:
     ask.add_argument("--file", action="append", default=[])
     ask.add_argument("--as", dest="client", default=config.CLIENT, help="the client to act as (default: merlin)")
     ask.set_defaults(fn=cmd_ask)
+    check = sub.add_parser("check")
+    check.add_argument("--corpus", help="a file with one JSON object per line: label (ok or suspicious), text, name")
+    check.add_argument("--as", dest="client", default=config.CLIENT, help="the client to act as (default: merlin)")
+    check.set_defaults(fn=cmd_check)
     sub.add_parser("access").set_defaults(fn=cmd_access)
     sub.add_parser("sync-skills").set_defaults(fn=cmd_sync_skills)
     sub.add_parser("version").set_defaults(fn=lambda _: print(__version__) or 0)

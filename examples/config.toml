@@ -12,6 +12,17 @@ daily_limit = 30
 type = "claude-code"
 model = "opus"
 
+# The check of private text (the filtered text of a mail) for instructions to an assistant (see gregory/check.py).
+# The key: setup/set-api-key.sh hetzner
+#[backends.hetzner]
+#type = "openai-chat"
+#url = "https://inference.example.com/v1"
+#model = "org/model-name"
+#private = true                  # you allow your mail to be read there
+#
+#[check]
+#backend = "hetzner"
+
 # Skills the clients may name in a request, fetched from one repository (see gregory/skills.py).
 #[skills]
 #repo = "git@github.com:your-name/agent-skills.git"

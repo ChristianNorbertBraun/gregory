@@ -24,6 +24,12 @@ config.toml:
     type = "claude-code"         # see backends.py for the types and their settings
     model = "opus"
 
+    [check]                      # optional: the check of private text for instructions to an assistant (see check.py)
+    backend = "hetzner"          # a table under [backends] with private = true
+    daily_limit = 500            # optional: checks per client and day
+    timeout_seconds = 30         # optional
+    max_chars = 20000            # optional: the longest text that is checked
+
     [skills]                     # optional: skills the clients may name in a request (see skills.py)
     repo = "git@github.com:your-name/agent-skills.git"
     branch = "main"              # optional
@@ -71,6 +77,14 @@ class AskConfig:
     timeout_seconds: int = 240
     max_prompt_chars: int = 200_000
     max_parallel: int = 2
+
+
+@dataclass(frozen=True)
+class CheckConfig:
+    backend: str
+    daily_limit: int = 500
+    timeout_seconds: int = 30
+    max_chars: int = 20_000
 
 
 @dataclass(frozen=True)
@@ -194,6 +208,23 @@ def load_ask(path: Path) -> AskConfig:
                      _int(section, "ask", "timeout_seconds", 240, 10, 1800),
                      _int(section, "ask", "max_prompt_chars", 200_000, 100, 900_000),
                      _int(section, "ask", "max_parallel", 2, 1, 8))
+
+
+def load_check(path: Path) -> CheckConfig | None:
+    """The [check] section, or None when the check is not set up."""
+    section = _table(_load(path), "check")
+    if section is None:
+        return None
+    unknown = set(section) - {"backend", "daily_limit", "timeout_seconds", "max_chars"}
+    if unknown:
+        raise ConfigError(f"[check] unknown setting: {', '.join(sorted(unknown))}")
+    backend = section.get("backend")
+    if not isinstance(backend, str) or not NAME_RE.fullmatch(backend):
+        raise ConfigError("[check] backend must be the name of a table under [backends]")
+    return CheckConfig(backend,
+                       _int(section, "check", "daily_limit", 500, 1, 100_000),
+                       _int(section, "check", "timeout_seconds", 30, 5, 300),
+                       _int(section, "check", "max_chars", 20_000, 100, 200_000))
 
 
 def load_backend_tables(path: Path) -> dict[str, dict]:

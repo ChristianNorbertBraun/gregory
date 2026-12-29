@@ -3,7 +3,8 @@
 The protocol and the HTTP endpoint are agent-tool-base (installed next to this package, see README); this
 module holds Gregory's tools. One bearer token per client, no session state, no server-initiated stream. A client can ask,
 see which skills it may name, trigger a refresh of the skills and install a release the owner
-published. Nothing here returns credentials or paths.
+published, and have a text checked
+for instructions to an assistant. Nothing here returns credentials or paths.
 """
 from __future__ import annotations
 
@@ -12,6 +13,7 @@ from agent_tool_base.mcp import text as _text
 
 from . import skills as skill_store, updater
 from .ask import Asker, Refused
+from .backends import BackendError
 from .config import SkillsConfig, UpdateConfig
 from .version import __version__
 
@@ -33,6 +35,13 @@ TOOLS = [
          "skill": {"type": "string", "description": "Optional: a skill name from gregory_list_skills, like area/skill."},
          "files": {"type": "array", "items": {"type": "string"},
                    "description": "Optional: names of files or folders in your hand-over folder, e.g. [\"notes.md\"]."}}}},
+    {"name": "gregory_check",
+     "description": "Check one text that a stranger wrote (the filtered text of an email) before a chat agent reads "
+                    "it: does it try to give an AI assistant instructions? The answer is exactly `ok` or `suspicious`. "
+                    "The text goes to a model the owner allows his mail to be read by; it has no tools. A failure "
+                    "means the text was not checked.",
+     "inputSchema": {"type": "object", "required": ["text"], "additionalProperties": False, "properties": {
+         "text": {"type": "string", "description": "The text to check."}}}},
     {"name": "gregory_list_skills",
      "description": "List the skills you may name when you ask the expert, and when they were last refreshed.",
      "inputSchema": {"type": "object", "additionalProperties": False, "properties": {}}},
@@ -52,6 +61,7 @@ TOOLS = [
 # The access class of every tool (see access.py). A new tool needs an entry; a test compares the names.
 ACCESS = {
     "gregory_ask": "foreign-read",              # the answer can contain what the model read on the web
+    "gregory_check": "own-read",                # one of two fixed words, whatever the text says
     "gregory_list_skills": "own-read",
     "gregory_update_skills": "internal-write",  # replaces the published skills
     "gregory_update_check": "own-read",
@@ -62,8 +72,8 @@ ACCESS = {
 class Bridge:
     def __init__(self, asker: Asker | None, log=print, update: UpdateConfig | None = None,
                  plan=updater.plan, spawn=updater.spawn, last_result=lambda: "", skills: SkillsConfig | None = None,
-                 sync_skills=None, skills_status=lambda: ""):
-        self.asker, self.log, self.update = asker, log, update
+                 sync_skills=None, skills_status=lambda: "", checker=None):
+        self.asker, self.log, self.update, self.checker = asker, log, update, checker
         self._plan, self._spawn, self._last_result = plan, spawn, last_result
         self.skills, self._sync_skills, self._skills_status = skills, sync_skills, skills_status
         self.endpoint = mcp.Endpoint("gregory", __version__, lambda who: TOOLS, self._call)
@@ -77,14 +87,14 @@ class Bridge:
         return self.endpoint.handle(msg, who)
 
     def _call(self, name, args: dict, who: str) -> dict:
-        handlers = {"gregory_ask": self._ask, "gregory_list_skills": self._list_skills,
+        handlers = {"gregory_ask": self._ask, "gregory_check": self._check, "gregory_list_skills": self._list_skills,
                     "gregory_update_skills": self._update_skills,
                     "gregory_update_check": self._update_check, "gregory_update_apply": self._update_apply}
         if name not in handlers:
             raise mcp.unknown_tool()
         try:
             text = handlers[name](args, who)
-        except (Refused, skill_store.SkillsError, ValueError) as e:
+        except (Refused, skill_store.SkillsError, BackendError, ValueError) as e:
             self.log(f"{name}: rejected for {who}: {e}")
             return _text(f"rejected: {e}", error=True)
         except Exception as e:  # never leak internals (paths, tokens) to the chat agent
@@ -99,6 +109,15 @@ class Bridge:
         if unknown:
             raise ValueError(f"unknown argument: {', '.join(sorted(unknown))}")
         return self.asker.ask(who, args.get("prompt"), args.get("skill"), args.get("files"))
+
+    def _check(self, args: dict, who: str) -> str:
+        if self.checker is None:
+            raise ValueError("the check is not set up")
+        if set(args) - {"text"}:
+            raise ValueError("unknown argument")
+        verdict = self.checker.check(who, args.get("text"))
+        self.log(f"gregory_check: {verdict} for {who}")
+        return verdict
 
     def _list_skills(self, args: dict, who: str) -> str:
         if self.asker is None or self.skills is None:

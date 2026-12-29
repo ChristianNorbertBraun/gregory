@@ -72,7 +72,7 @@ class ClassTests(Base):
         self.assertLessEqual(set(ACCESS.values()), set(access.CLASSES))
 
     def test_the_classes_are_the_ones_the_readme_names(self):
-        self.assertEqual(ACCESS, {"gregory_ask": "foreign-read", "gregory_list_skills": "own-read",
+        self.assertEqual(ACCESS, {"gregory_ask": "foreign-read", "gregory_list_skills": "own-read", "gregory_check": "own-read",
                                   "gregory_update_check": "own-read", "gregory_update_skills": "internal-write",
                                   "gregory_update_apply": "internal-write"})
         readme = (Path(__file__).resolve().parent.parent / "README.md").read_text()

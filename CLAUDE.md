@@ -12,6 +12,7 @@
 - Foreign material (skills, handed-over files) is copied only through `gregory/safecopy.py`, which never follows a link. Do not read such files with plain `open()` or `shutil`.
 - The model runs only inside the sandbox (`sandbox.wrap_model`), with the request's directory read-only and without any tool that writes or executes. Its token is passed in the environment, never in argv, and is removed from answers.
 - A new kind of model is a class in `gregory/backends.py` listed in `registry()`. The client never chooses the backend.
+- `gregory_check` gets private text (the owner's mail). It may go only to the backend of `[check]`, which must say `private = true`; never add a fallback to another backend, and never make `claude-code` able to say it. The tool returns exactly `ok` or `suspicious` (`check.verdict_of`): never return, log or keep the text or anything the model wrote besides that word. A failure is an error, not a verdict. A change to `check.RULES` needs a run of `python3 -m gregory check --corpus examples/check-corpus.jsonl` against the real model, with the result in the pull request.
 - `examples/check-skills.py` repeats the rules of `skills.read()` for the skills repository; change both together (a test compares them).
 - Never log or return tokens, prompts, answers or paths. Errors shown to a client must not contain internals.
 - Code, comments, commit messages and pull requests are in English.
